@@ -3,9 +3,20 @@ const source=fs.readFileSync(path.join(__dirname,'../src/app.js'),'utf8'),logic=
 const choice={type:4,answerMode:'sense_choice',meaningId:'library-id',word:'library',options:['食堂','教室','书店','图书馆'],answer:'D',correctMeaning:'D'};
 function predicates(c){const start=source.indexOf('function isMeaningReviewQuestion('),end=source.indexOf('function meaningAnswerValue(',start);vm.runInContext(source.slice(start,end),c);}
 function nodes(){const map=new Map();const node=()=>({innerHTML:'',textContent:'',children:[],style:{},classList:{add(){},remove(){}},replaceChildren(){this.children=[];},appendChild(child){this.children.push(child);},focus(){}});return {get:id=>{if(!map.has(id))map.set(id,node());return map.get(id);},node};}
-test('sense-choice explanation maps letters to saved Chinese choices and uses recognition wording',()=>{
+test('sense-choice explanation maps letters to saved Chinese choices',()=>{
  const html=logic.buildMeaningReviewExplanation(choice,{your:'A',answer:'D',correct:false},String);
  assert.match(html,/食堂/);assert.match(html,/图书馆/);assert.doesNotMatch(html,/主动回忆|写对|参考释义：<\/strong>D</);
+});
+test('meaning review explanations show only the submitted and reference answers', () => {
+  const recall = { type: 4, answerMode: 'cn_meaning', correctMeaning: '图书馆' };
+  for (const [question, correctAnswer, wrongAnswer] of [[choice, 'D', 'A'], [recall, '图书馆', '食堂']]) {
+    for (const your of [correctAnswer, wrongAnswer]) {
+      const result = { your, answer: correctAnswer, correct: your === correctAnswer };
+      const html = logic.buildMeaningReviewExplanation(question, result, String);
+      const labels = Array.from(html.matchAll(/<strong>(.*?)<\/strong>/g), match => match[1]);
+      assert.deepEqual(labels, ['你的答案：', '参考释义：']);
+    }
+  }
 });
 test('sense-choice result shows Chinese options, chosen/correct markers and no recall prompt',()=>{
  const n=nodes(),result={meaningId:'library-id',word:'library',your:'A',answer:'D',correct:false};
