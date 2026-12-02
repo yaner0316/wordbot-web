@@ -3930,7 +3930,7 @@ async function submitQuiz() {
       clearQuizDraft(state.mode);
       if (DEMO_MODE) addGameRewardToBank(data.gameReward, state.user, state.quiz?.testId || data.testId);
       else if (data.gameState) applyServerGameState(data.gameState, state.user);
-      else await syncGameStateFromServer(state.user);
+      else if (data.gameReward?.eligible !== false) await syncGameStateFromServer(state.user);
     }
     const remaining = (data.results || [])
       .filter(result => !result.correct)

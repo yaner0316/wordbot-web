@@ -43,6 +43,16 @@ function fixture() {
     'readUnsyncedQuizBackups', 'renderUnsyncedQuizBackups', 'submitWithTimeoutConfirmation', 'submitQuizToBackend', 'submitQuiz'].map(fn).join('\n'), c);
   return { c, storage, calls, messages };
 }
+test('a confirmed score with no game-time change opens without fetching the game balance', async () => {
+  const { c } = fixture();
+  c.postResult = { correct: 8, total: 10, results: [], gameReward: { eligible: false, minutes: 0 } };
+  let balanceReads = 0;
+  c.syncGameStateFromServer = async () => { balanceReads++; };
+  await c.submitQuiz();
+  assert.equal(c.state.currentPage, 'results');
+  assert.equal(balanceReads, 0);
+});
+
 function assertOriginalVisible(c) {
   const backups = c.readUnsyncedQuizBackups();
   const saved = backups.find(item => item.quiz.testId === 'real-unknown');
