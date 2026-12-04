@@ -2045,20 +2045,24 @@ async function loadHome() {
   state.users = [state.user];
   renderUsers(state.users);
   renderStudentTools();
+  const user = state.user;
+  await Promise.all([syncLearningSettingsFromServer(user, { silent: false }), syncGameStateFromServer(user)]);
+  if (state.user !== user || state.currentPage !== 'home') return;
+  await Promise.all([
+    loadStats(state.user, { showOverlay: false }),
+    loadQuizCacheReadiness(state.user),
+  ]);
+  if (state.user !== user || state.currentPage !== 'home') return;
+  if (DEMO_MODE) {
+    showToast('当前为演示模式，数据不会写入服务器', 'info');
+    return;
+  }
   try {
-    await Promise.all([syncLearningSettingsFromServer(state.user, { silent: false }), syncGameStateFromServer(state.user)]);
-    await Promise.all([
-      loadStats(state.user, { showOverlay: false }),
-      loadQuizCacheReadiness(state.user),
-    ]);
-    if (DEMO_MODE) {
-      showToast('当前为演示模式，数据不会写入服务器', 'info');
-      return;
-    }
     await loadRemoteQuizSession(state.user, state.mode || 'real', { includePractice: true });
-  } catch(e) {
-    showToast('加载用户失败: ' + e.message, 'error');
-    $('statsContent').innerHTML = '<div style="text-align:center;padding:20px 0;color:var(--text-secondary);font-size:15px;">后端连接异常，当前仅可查看登录后的本地预览</div>';
+  } catch (error) {
+    if (state.user === user && state.currentPage === 'home' && error.code !== 'REQUEST_TIMEOUT') {
+      showToast('未能查询上次练习，请点「继续上次练习」重试', 'info');
+    }
   }
 }
 // 清理测试数据确认
@@ -2231,7 +2235,7 @@ function renderStudentTools() {
   const bankedMinutes = getBankedGameMinutes(state.user);
   const quickToolsHtml = [
     '<div class="home-v2-quick-grid">',
-    '<button class="home-v2-quick-item home-v2-quick-continue" type="button" onclick="handleContinueQuizEntry()" aria-disabled="' + (!hasDraft) + '"><span class="home-v2-quick-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 5 10 7-10 7z"/></svg></span><span class="home-v2-quick-text"><strong>继续上次练习</strong><small>' + (hasDraft ? '回到未完成练习' : '暂无未完成练习') + '</small></span></button>',
+    '<button class="home-v2-quick-item home-v2-quick-continue" type="button" onclick="handleContinueQuizEntry()"><span class="home-v2-quick-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 5 10 7-10 7z"/></svg></span><span class="home-v2-quick-text"><strong>继续上次练习</strong><small>' + (hasDraft ? '回到未完成练习' : '查询上次进度') + '</small></span></button>',
     '<button class="home-v2-quick-item home-v2-quick-bank" type="button" onclick="startBankedGameNow()"><span class="home-v2-quick-icon green" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8h8v8H8z"/><path d="M9 4h6"/><path d="M9 20h6"/></svg></span><span class="home-v2-quick-text"><strong>已存游戏时间</strong><small>' + escapeHtml(bankedMinutes) + ' 分钟</small></span></button>',
     '<button class="home-v2-quick-item home-v2-quick-add" type="button" onclick="openStudentWordEntry()"><span class="home-v2-quick-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg></span><span class="home-v2-quick-text"><strong>录入单词</strong><small>添加新词</small></span></button>',
     '<button class="home-v2-quick-item home-v2-quick-history" type="button" onclick="navigateTo(\'history\')"><span class="home-v2-quick-icon blue" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 7.5v4.8l3.1 1.7"/></svg></span><span class="home-v2-quick-text"><strong>考核历史</strong><small>查看记录</small></span></button>',

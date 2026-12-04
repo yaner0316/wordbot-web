@@ -82,3 +82,27 @@ test('readiness does not present an unknown server result as zero questions whil
   assert.equal(readiness.buttonLabel,'正在检查题库');
   assert.doesNotMatch(readiness.detail,/当前可测试 0 题|正在生成/);
 });
+
+test('a background resume timeout leaves the home statistics and challenge screen alone', async () => {
+  for (const page of ['home', 'challenge']) {
+    const messages = [];
+    const stats = { innerHTML: '已加载的学习统计' };
+    const lookup = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const c = context({
+      ensureHomeV2Hero() {}, renderUsers() {}, syncLearningSettingsFromServer() {},
+      syncGameStateFromServer() {}, loadStats() {}, loadQuizCacheReadiness() {},
+      loadRemoteQuizSession() { started.resolve(); return lookup.promise; },
+      showToast: message => messages.push(message), $: () => stats,
+    });
+    c.state.currentPage = 'home';
+    vm.runInContext(fn('loadHome'), c);
+    const loading = c.loadHome();
+    await started.promise;
+    c.state.currentPage = page;
+    lookup.reject(Object.assign(new Error('REQUEST_TIMEOUT'), { code: 'REQUEST_TIMEOUT' }));
+    await loading;
+    assert.deepEqual(messages, []);
+    assert.equal(stats.innerHTML, '已加载的学习统计');
+  }
+});

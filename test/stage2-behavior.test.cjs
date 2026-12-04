@@ -630,7 +630,7 @@ test('home quick actions expose the required four entry points', () => {
     assert.match(renderStudentToolsSource, /home-v2-quick-history/);
 
     assert.match(renderStudentToolsSource, /\u7ee7\u7eed\u4e0a\u6b21\u7ec3\u4e60/);
-    assert.match(renderStudentToolsSource, /hasDraft \? '\u56de\u5230\u672a\u5b8c\u6210\u7ec3\u4e60' : '\u6682\u65e0\u672a\u5b8c\u6210\u7ec3\u4e60'/);
+    assert.match(renderStudentToolsSource, /hasDraft \? '回到未完成练习' : '查询上次进度'/);
     assert.match(renderStudentToolsSource, /\u5df2\u5b58\u6e38\u620f\u65f6\u95f4/);
     assert.match(renderStudentToolsSource, /getBankedGameMinutes\(state\.user\)/);
     assert.match(renderStudentToolsSource, /startBankedGameNow\(\)/);
