@@ -106,3 +106,83 @@ test('a background resume timeout leaves the home statistics and challenge scree
     assert.equal(stats.innerHTML, '已加载的学习统计');
   }
 });
+
+test('transient sync failure notifies once, retries on next answer, and clears on recovery', async () => {
+  const messages = [];
+  let attempt = 0;
+  const c = context({
+    quizProgressSavePromise: Promise.resolve(),
+    quizProgressDebounceTimer: null,
+    remoteQuizSession: null,
+    saveQuizDraft() {},
+    showToast: message => messages.push(message),
+    api: async () => {
+      attempt += 1;
+      if (attempt <= 2) throw new Error('network');
+      return { saved: true, progress: { revision: 1 } };
+    },
+  });
+  c.state.currentPage = 'quiz';
+  c.state.quiz = { testId: 'real-retry', questions: [{}, {}], progressRevision: 0 };
+  c.state.answers = [0, null];
+  c.state.currentQuestion = 0;
+  vm.runInContext(fn('saveQuizProgressToServer'), c);
+  assert.equal(await c.saveQuizProgressToServer(), false);
+  assert.equal(await c.saveQuizProgressToServer(), false);
+  assert.deepEqual(messages, ['进度未同步，本机草稿已保留，请联网后重试']);
+  assert.equal(c.state.quiz.syncFailed, true);
+  assert.equal(await c.saveQuizProgressToServer(), true);
+  assert.equal(c.state.quiz.syncFailed, false);
+  assert.equal(c.state.quiz.syncFailedNotified, false);
+  assert.equal(c.state.quiz.progressRevision, 1);
+});
+
+test('inactive quiz session stops progress retries and shows session-ended guidance', async () => {
+  const messages = [];
+  let calls = 0;
+  const c = context({
+    quizProgressSavePromise: Promise.resolve(),
+    quizProgressDebounceTimer: null,
+    remoteQuizSession: null,
+    saveQuizDraft() {},
+    showToast: message => messages.push(message),
+    api: async () => {
+      calls += 1;
+      throw Object.assign(new Error('这份试卷已结束，请刷新进度'), { code: 'QUIZ_SESSION_INACTIVE', status: 409 });
+    },
+  });
+  c.state.currentPage = 'quiz';
+  c.state.quiz = { testId: 'real-ended', questions: [{}], progressRevision: 0 };
+  c.state.answers = [0];
+  c.state.currentQuestion = 0;
+  vm.runInContext(fn('saveQuizProgressToServer'), c);
+  assert.equal(await c.saveQuizProgressToServer(), false);
+  assert.equal(await c.saveQuizProgressToServer(), false);
+  assert.equal(calls, 1);
+  assert.equal(c.state.quiz.syncTerminal, true);
+  assert.deepEqual(messages, ['本次练习已结束，本机草稿已保留，请返回首页继续']);
+});
+
+test('meaning input saves local draft immediately and debounces server progress upload', () => {
+  let localSaves = 0;
+  let scheduled = null;
+  let cleared = 0;
+  const btn = { disabled: true };
+  const c = context({
+    quizProgressDebounceTimer: null,
+    saveActiveReview() {},
+    saveQuizDraft() { localSaves += 1; },
+    saveQuizProgressToServer() {},
+    setTimeout: (cb, ms) => { scheduled = { cb, ms }; return 1; },
+    clearTimeout: () => { cleared += 1; },
+    $: () => btn,
+  });
+  c.state.answers = [''];
+  vm.runInContext(fn('scheduleQuizProgressSave') + '\n' + fn('setMeaningAnswer'), c);
+  c.setMeaningAnswer(0, '苹');
+  c.setMeaningAnswer(0, '苹果');
+  assert.equal(localSaves, 2);
+  assert.equal(cleared, 1);
+  assert.equal(scheduled.ms, 600);
+  assert.equal(btn.disabled, false);
+});

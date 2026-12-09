@@ -1867,7 +1867,7 @@ async function enterFormalQuiz(quiz, options) {
     return false;
   }
   state.session = session || { kind: 'quiz' };
-  state.quiz = { ...quiz, progressRevision: Number(quiz.progress?.revision ?? quiz.progressRevision ?? 0), syncFailed: false };
+  state.quiz = { ...quiz, progressRevision: Number(quiz.progress?.revision ?? quiz.progressRevision ?? 0), syncFailed: false, syncFailedNotified: false, syncTerminal: false };
   state.currentQuestion = Math.min(
     Math.max(0, Number(currentQuestion) || 0),
     quiz.questions.length - 1
@@ -1908,8 +1908,13 @@ async function restoreQuizDraft(user = state.user) {
 }
 
 let quizProgressSavePromise = Promise.resolve();
+let quizProgressDebounceTimer = null;
 
 function saveQuizProgressToServer() {
+  if (typeof quizProgressDebounceTimer !== 'undefined' && quizProgressDebounceTimer) {
+    clearTimeout(quizProgressDebounceTimer);
+    quizProgressDebounceTimer = null;
+  }
   if (DEMO_MODE || !state.user || state.session.kind !== 'quiz' || !state.quiz?.questions?.length || !state.quiz?.testId || state.quiz.submissionUnknown) return Promise.resolve(false);
   const user = state.user;
   const quiz = state.quiz;
@@ -1917,13 +1922,26 @@ function saveQuizProgressToServer() {
   quiz.syncPending = true;
   saveQuizDraft();
   const task = quizProgressSavePromise.then(async () => {
-    if (quiz.syncFailed || quiz.result || quiz.submissionUnknown) return false;
+    if (quiz.syncTerminal || quiz.result || quiz.submissionUnknown) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      quiz.syncFailed = true;
+      if (state.user === user && state.quiz === quiz) {
+        saveQuizDraft();
+        if (!quiz.syncFailedNotified && state.currentPage !== 'home') {
+          quiz.syncFailedNotified = true;
+          showToast('进度未同步，本机草稿已保留，请联网后重试', 'error');
+        }
+      }
+      return false;
+    }
     try {
       const data = await api('/api/quiz/session/progress', {
         method: 'POST', body: JSON.stringify({ user, testId: quiz.testId, ...snapshot, baseRevision: quiz.progressRevision || 0 }),
       });
       if (!data.saved || (quiz.mode !== 'test' && !Number.isInteger(data.progress?.revision))) throw new Error('进度未被服务器确认');
       quiz.progressRevision = data.progress?.revision ?? quiz.progressRevision ?? 0;
+      quiz.syncFailed = false;
+      quiz.syncFailedNotified = false;
       quiz.syncPending = JSON.stringify(snapshot) !== JSON.stringify({ currentQuestion: state.currentQuestion, answers: state.answers });
       if (state.user === user && state.quiz === quiz) { remoteQuizSession = null; saveQuizDraft(); }
       return true;
@@ -1931,13 +1949,30 @@ function saveQuizProgressToServer() {
       quiz.syncFailed = true;
       if (state.user === user && state.quiz === quiz) {
         saveQuizDraft();
-        showToast(error.code === 'QUIZ_PROGRESS_CONFLICT' ? '另一设备已更新进度，请返回首页继续答题；本机草稿已保留' : '进度未同步，本机草稿已保留，请联网后重试', 'error');
+        if (error.code === 'QUIZ_PROGRESS_CONFLICT') {
+          quiz.syncTerminal = true;
+          showToast('另一设备已更新进度，请返回首页继续答题；本机草稿已保留', 'error');
+        } else if (error.code === 'QUIZ_SESSION_INACTIVE' || error.message === 'FORMAL_CHALLENGE_NOT_FOUND') {
+          quiz.syncTerminal = true;
+          showToast('本次练习已结束，本机草稿已保留，请返回首页继续', 'error');
+        } else if (!quiz.syncFailedNotified && state.currentPage !== 'home') {
+          quiz.syncFailedNotified = true;
+          showToast('进度未同步，本机草稿已保留，请联网后重试', 'error');
+        }
       }
       return false;
     }
   });
   quizProgressSavePromise = task.catch(() => false);
   return task;
+}
+
+function scheduleQuizProgressSave(delayMs = 600) {
+  if (quizProgressDebounceTimer) clearTimeout(quizProgressDebounceTimer);
+  quizProgressDebounceTimer = setTimeout(() => {
+    quizProgressDebounceTimer = null;
+    saveQuizProgressToServer();
+  }, delayMs);
 }
 
 function saveCurrentSessionProgress() {
@@ -3726,7 +3761,9 @@ function setMeaningAnswer(qIdx, value) {
     return;
   }
   state.answers[qIdx] = value;
-  saveCurrentSessionProgress();
+  saveActiveReview();
+  saveQuizDraft();
+  scheduleQuizProgressSave();
   const canContinue = String(value || '').trim().length > 0;
   $('nextBtn').disabled = !canContinue;
   $('submitBtn').disabled = !canContinue;
