@@ -2860,23 +2860,29 @@ async function lookupSelectedSenses() {
   host._senseBatch = batch; batch.loading = true;
   showLoading('正在查询词义...');
   try {
-    for (const item of batch.items) {
-      if (state.user !== user || getWordEntryDuplicatePanel() !== host || host._senseBatch !== batch) return;
-      if (item.senses.length) continue;
-      try {
-        const data = await api('/api/word-senses?word=' + encodeURIComponent(item.word));
+    const pendingItems = batch.items.filter(item => !item.senses.length);
+    const concurrency = Math.min(4, pendingItems.length || 1);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < pendingItems.length) {
+        const item = pendingItems[cursor++];
         if (state.user !== user || getWordEntryDuplicatePanel() !== host || host._senseBatch !== batch) return;
-        item.suggestedWord = data?.suggestion?.word || '';
-        const senses = item.suggestedWord ? data.suggestion.senses : data?.senses;
-        item.senses = (Array.isArray(senses) ? senses : []).filter(sense => sense.selectionToken && /^[\u3400-\u9fff，、；（）·]{1,20}$/.test(String(sense.cnMeaning || '').trim()));
-        if (!item.senses.length) throw new Error('暂未找到可选词义');
-        item.error = '';
-      } catch (error) {
-        item.suggestedWord = '';
-        item.error = normalizeApiError(error).code === 'DICTIONARY_SENSES_NOT_FOUND'
-          ? '未找到可靠的词义或拼写建议，请检查输入' : '词义查询失败，请重试';
+        try {
+          const data = await api('/api/word-senses?word=' + encodeURIComponent(item.word));
+          if (state.user !== user || getWordEntryDuplicatePanel() !== host || host._senseBatch !== batch) return;
+          item.suggestedWord = data?.suggestion?.word || '';
+          const senses = item.suggestedWord ? data.suggestion.senses : data?.senses;
+          item.senses = (Array.isArray(senses) ? senses : []).filter(sense => sense.selectionToken && /^[\u3400-\u9fff，、；（）·]{1,20}$/.test(String(sense.cnMeaning || '').trim()));
+          if (!item.senses.length) throw new Error('暂未找到可选词义');
+          item.error = '';
+        } catch (error) {
+          item.suggestedWord = '';
+          item.error = normalizeApiError(error).code === 'DICTIONARY_SENSES_NOT_FOUND'
+            ? '未找到可靠的词义或拼写建议，请检查输入' : '词义查询失败，请重试';
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
   } finally {
     batch.loading = false;
     if (state.user === user && getWordEntryDuplicatePanel() === host && host._senseBatch === batch) renderEntrySenseBatch(host);
@@ -3874,11 +3880,16 @@ async function submitQuiz() {
         if (isMeaningReviewQuestion(q)) {
           const yourText = String(answer ?? '').trim();
           const expected = q.correctMeaning || '';
-          const normalizedYour = yourText.replace(/[\s，,。；;、]/g, '');
-          const normalizedExpected = expected.replace(/[\s，,。；;、]/g, '');
+          const normalizedYour = yourText.replace(/[\s，,。；;、\/\\|]/g, '');
+          const normalizedExpected = expected.replace(/[\s，,。；;、\/\\|]/g, '');
+          const expectedParts = expected.split(/[\s，,。；;、\/\\|]+/).map(part => part.trim()).filter(Boolean);
           const isCorrect = Boolean(normalizedYour) && (
             normalizedYour.includes(normalizedExpected) ||
-            normalizedExpected.includes(normalizedYour)
+            normalizedExpected.includes(normalizedYour) ||
+            expectedParts.some(part => {
+              const normalizedPart = part.replace(/[\s，,。；;、\/\\|]/g, '');
+              return normalizedPart.length >= 2 && (normalizedYour.includes(normalizedPart) || normalizedPart.includes(normalizedYour));
+            })
           );
           if (isCorrect) correct++;
           return {
