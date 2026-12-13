@@ -2861,7 +2861,7 @@ async function lookupSelectedSenses() {
   showLoading('正在查询词义...');
   try {
     const pendingItems = batch.items.filter(item => !item.senses.length);
-    const concurrency = Math.min(4, pendingItems.length || 1);
+    const concurrency = Math.min(2, pendingItems.length || 1);
     let cursor = 0;
     const worker = async () => {
       while (cursor < pendingItems.length) {
