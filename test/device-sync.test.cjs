@@ -186,3 +186,104 @@ test('meaning input saves local draft immediately and debounces server progress 
   assert.equal(scheduled.ms, 600);
   assert.equal(btn.disabled, false);
 });
+
+test('same-device lost sync response recovers silently after 409 conflict without losing second question', async () => {
+  const messages = [];
+  const postRevisions = [];
+  let postCalls = 0;
+  const c = context({
+    quizProgressSavePromise: Promise.resolve(),
+    quizProgressDebounceTimer: null,
+    remoteQuizSession: null,
+    saveQuizDraft() {},
+    showToast: message => messages.push(message),
+    api: async (path, options) => {
+      if (path.startsWith('/api/quiz/session?')) {
+        return {
+          active: true,
+          testId: 'real-resync',
+          mode: 'real',
+          progress: { revision: 1, currentQuestion: 0, answers: [0, null] },
+        };
+      }
+      postCalls += 1;
+      const body = JSON.parse(options.body);
+      postRevisions.push(body.baseRevision);
+      if (postCalls === 1) throw new Error('network timeout');
+      if (postCalls === 2) throw Object.assign(new Error('conflict'), { code: 'QUIZ_PROGRESS_CONFLICT', status: 409 });
+      return { saved: true, progress: { revision: 2 } };
+    },
+  });
+  c.state.currentPage = 'quiz';
+  c.state.quiz = { testId: 'real-resync', mode: 'real', questions: [{}, {}], progressRevision: 0 };
+  c.state.answers = [0, null];
+  c.state.currentQuestion = 0;
+  vm.runInContext(fn('saveQuizProgressToServer'), c);
+  assert.equal(await c.saveQuizProgressToServer(), false);
+  c.state.currentQuestion = 1;
+  c.state.answers = [0, 2];
+  assert.equal(await c.saveQuizProgressToServer(), true);
+  assert.deepEqual(postRevisions, [0, 0, 1]);
+  assert.equal(c.state.quiz.progressRevision, 2);
+  assert.equal(c.state.quiz.syncFailed, false);
+  assert.equal(c.state.quiz.syncTerminal, undefined);
+  assert.deepEqual(messages, ['进度未同步，本机草稿已保留，请联网后重试']);
+});
+
+test('true cross-device conflict with diverging cloud answers stops retries and warns user', async () => {
+  const messages = [];
+  let postCalls = 0;
+  const c = context({
+    quizProgressSavePromise: Promise.resolve(),
+    quizProgressDebounceTimer: null,
+    remoteQuizSession: null,
+    saveQuizDraft() {},
+    showToast: message => messages.push(message),
+    api: async path => {
+      if (path.startsWith('/api/quiz/session?')) {
+        return {
+          active: true,
+          testId: 'real-conflict',
+          mode: 'real',
+          progress: { revision: 2, currentQuestion: 1, answers: [1, 3] },
+        };
+      }
+      postCalls += 1;
+      throw Object.assign(new Error('conflict'), { code: 'QUIZ_PROGRESS_CONFLICT', status: 409 });
+    },
+  });
+  c.state.currentPage = 'quiz';
+  c.state.quiz = { testId: 'real-conflict', mode: 'real', questions: [{}, {}], progressRevision: 0 };
+  c.state.answers = [0, 2];
+  c.state.currentQuestion = 1;
+  vm.runInContext(fn('saveQuizProgressToServer'), c);
+  assert.equal(await c.saveQuizProgressToServer(), false);
+  assert.equal(postCalls, 1);
+  assert.equal(c.state.quiz.syncTerminal, true);
+  assert.deepEqual(messages, ['另一设备已更新进度，请返回首页继续答题；本机草稿已保留']);
+});
+
+test('409 conflict when cloud session is already inactive marks session ended', async () => {
+  const messages = [];
+  const c = context({
+    quizProgressSavePromise: Promise.resolve(),
+    quizProgressDebounceTimer: null,
+    remoteQuizSession: null,
+    saveQuizDraft() {},
+    showToast: message => messages.push(message),
+    api: async path => {
+      if (path.startsWith('/api/quiz/session?')) {
+        return { active: false };
+      }
+      throw Object.assign(new Error('conflict'), { code: 'QUIZ_PROGRESS_CONFLICT', status: 409 });
+    },
+  });
+  c.state.currentPage = 'quiz';
+  c.state.quiz = { testId: 'real-closed', mode: 'real', questions: [{}, {}], progressRevision: 0 };
+  c.state.answers = [0, 2];
+  c.state.currentQuestion = 1;
+  vm.runInContext(fn('saveQuizProgressToServer'), c);
+  assert.equal(await c.saveQuizProgressToServer(), false);
+  assert.equal(c.state.quiz.syncTerminal, true);
+  assert.deepEqual(messages, ['本次练习已结束，本机草稿已保留，请返回首页继续']);
+});

@@ -1934,23 +1934,73 @@ function saveQuizProgressToServer() {
       }
       return false;
     }
-    try {
+    const postProgress = async (currentSnapshot, baseRevision) => {
       const data = await api('/api/quiz/session/progress', {
-        method: 'POST', body: JSON.stringify({ user, testId: quiz.testId, ...snapshot, baseRevision: quiz.progressRevision || 0 }),
+        method: 'POST', body: JSON.stringify({ user, testId: quiz.testId, ...currentSnapshot, baseRevision }),
       });
       if (!data.saved || (quiz.mode !== 'test' && !Number.isInteger(data.progress?.revision))) throw new Error('进度未被服务器确认');
       quiz.progressRevision = data.progress?.revision ?? quiz.progressRevision ?? 0;
       quiz.syncFailed = false;
       quiz.syncFailedNotified = false;
-      quiz.syncPending = JSON.stringify(snapshot) !== JSON.stringify({ currentQuestion: state.currentQuestion, answers: state.answers });
+      quiz.syncPending = JSON.stringify(currentSnapshot) !== JSON.stringify({ currentQuestion: state.currentQuestion, answers: state.answers });
       if (state.user === user && state.quiz === quiz) { remoteQuizSession = null; saveQuizDraft(); }
       return true;
+    };
+    try {
+      return await postProgress(snapshot, quiz.progressRevision || 0);
     } catch (error) {
       quiz.syncFailed = true;
       if (state.user === user && state.quiz === quiz) {
         saveQuizDraft();
         if (error.code === 'QUIZ_PROGRESS_CONFLICT') {
+          let remoteSession = null;
+          try {
+            remoteSession = await api('/api/quiz/session?user=' + encodeURIComponent(user) + '&mode=' + encodeURIComponent(quiz.mode || 'real'));
+          } catch {
+            if (state.user === user && state.quiz === quiz && !quiz.syncFailedNotified && state.currentPage !== 'home') {
+              quiz.syncFailedNotified = true;
+              showToast('进度未同步，本机草稿已保留，请联网后重试', 'error');
+            }
+            return false;
+          }
+          if (state.user !== user || state.quiz !== quiz || quiz.result || quiz.submissionUnknown) return false;
+          if (!remoteSession?.active || remoteSession.testId !== quiz.testId) {
+            quiz.syncTerminal = true;
+            saveQuizDraft();
+            showToast('本次练习已结束，本机草稿已保留，请返回首页继续', 'error');
+            return false;
+          }
+          const remoteAnswers = Array.isArray(remoteSession.progress?.answers) ? remoteSession.progress.answers : [];
+          const hasMeaningfulAnswer = val => val !== null && val !== undefined && val !== '';
+          const compatible = remoteAnswers.every((remoteAnswer, idx) => {
+            if (!hasMeaningfulAnswer(remoteAnswer)) return true;
+            return JSON.stringify(state.answers[idx] ?? null) === JSON.stringify(remoteAnswer);
+          });
+          if (compatible && Number.isInteger(remoteSession.progress?.revision)) {
+            const latestSnapshot = { currentQuestion: state.currentQuestion, answers: JSON.parse(JSON.stringify(state.answers)) };
+            try {
+              quiz.progressRevision = remoteSession.progress.revision;
+              return await postProgress(latestSnapshot, remoteSession.progress.revision);
+            } catch (retryError) {
+              if (state.user !== user || state.quiz !== quiz) return false;
+              if (retryError.code === 'QUIZ_SESSION_INACTIVE' || retryError.message === 'FORMAL_CHALLENGE_NOT_FOUND') {
+                quiz.syncTerminal = true;
+                saveQuizDraft();
+                showToast('本次练习已结束，本机草稿已保留，请返回首页继续', 'error');
+                return false;
+              }
+              if (retryError.code !== 'QUIZ_PROGRESS_CONFLICT') {
+                saveQuizDraft();
+                if (!quiz.syncFailedNotified && state.currentPage !== 'home') {
+                  quiz.syncFailedNotified = true;
+                  showToast('进度未同步，本机草稿已保留，请联网后重试', 'error');
+                }
+                return false;
+              }
+            }
+          }
           quiz.syncTerminal = true;
+          saveQuizDraft();
           showToast('另一设备已更新进度，请返回首页继续答题；本机草稿已保留', 'error');
         } else if (error.code === 'QUIZ_SESSION_INACTIVE' || error.message === 'FORMAL_CHALLENGE_NOT_FOUND') {
           quiz.syncTerminal = true;
