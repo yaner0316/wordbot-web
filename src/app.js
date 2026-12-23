@@ -989,6 +989,7 @@ function navigateTo(page, options = {}) {
 }
 
 function performPageNavigation(page, options = {}) {
+  if (typeof closeLevelChangeConfirmDialog === 'function') closeLevelChangeConfirmDialog();
   if (page !== 'challenge' && typeof cancelChallengePreparation === 'function') cancelChallengePreparation();
   if (!state.user && page !== 'login') {
     showLoginPage({ replace: true });
@@ -2474,6 +2475,7 @@ function getParentToolPanel() {
 }
 
 function resetParentConsole() {
+  if (typeof closeLevelChangeConfirmDialog === 'function') closeLevelChangeConfirmDialog();
   state.parentSetupCreatedFor = null;
   for (const id of ['parentPasswordInput', 'parentChildPasswordInput', 'parentPasswordConfirmInput']) {
     if ($(id)) $(id).value = '';
@@ -2623,6 +2625,7 @@ async function submitParentSetup() {
 }
 
 function closeParentConsole() {
+  if (typeof closeLevelChangeConfirmDialog === 'function') closeLevelChangeConfirmDialog();
   return navigateTo('home');
 }
 
@@ -3471,6 +3474,103 @@ async function deleteParentWord(recordId) {
     hideLoading();
   }
 }
+const LEVEL_CHANGE_COOLDOWN_DAYS = 7;
+let activeLevelChangeDialogCleanup = null;
+
+function formatNextLevelChangeMonthDay(timestampMs) {
+  const numeric = Number(timestampMs);
+  if (!Number.isFinite(numeric) || numeric <= 0) return '';
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: 'numeric',
+    day: 'numeric',
+  }).formatToParts(new Date(numeric));
+  const monthPart = parts.find(part => part.type === 'month')?.value;
+  const dayPart = parts.find(part => part.type === 'day')?.value;
+  const month = Number(monthPart);
+  const day = Number(dayPart);
+  if (!Number.isFinite(month) || !Number.isFinite(day) || month <= 0 || day <= 0) return '';
+  return `${month}月${day}号`;
+}
+
+function closeLevelChangeConfirmDialog() {
+  if (typeof activeLevelChangeDialogCleanup === 'function') {
+    const cleanup = activeLevelChangeDialogCleanup;
+    activeLevelChangeDialogCleanup = null;
+    cleanup(false);
+    return;
+  }
+  const existing = $('levelChangeConfirmDialog');
+  if (existing) existing.remove();
+}
+
+function confirmParentLearningLevelChange({ nextLevel, nowMs = Date.now() } = {}) {
+  closeLevelChangeConfirmDialog();
+  const previousActiveElement = document.activeElement;
+  const nextTimestamp = Number(nowMs) + LEVEL_CHANGE_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
+  const nextDateLabel = formatNextLevelChangeMonthDay(nextTimestamp) || `${LEVEL_CHANGE_COOLDOWN_DAYS}天后`;
+  const levelLabel = formatLearningLevel(nextLevel);
+
+  return new Promise(resolve => {
+    const dialog = document.createElement('div');
+    dialog.id = 'levelChangeConfirmDialog';
+    dialog.className = 'pool-exhausted-overlay';
+    dialog.innerHTML = `
+      <div class="pool-exhausted-dialog" role="dialog" aria-modal="true" aria-labelledby="levelChangeConfirmTitle" aria-describedby="levelChangeConfirmDesc">
+        <h2 id="levelChangeConfirmTitle">确认调整难度</h2>
+        <p id="levelChangeConfirmDesc">确定将难度调整为「${escapeHtml(levelLabel)}」吗？本次调整后，下次可调整难度的时间是 ${escapeHtml(nextDateLabel)}。</p>
+        <div class="pool-exhausted-actions">
+          <button class="btn btn-secondary" type="button" data-action="cancel">取消</button>
+          <button class="btn btn-primary" type="button" data-action="confirm">确认调整</button>
+        </div>
+      </div>
+    `;
+
+    let settled = false;
+    function finish(confirmed) {
+      if (settled) return;
+      settled = true;
+      if (activeLevelChangeDialogCleanup === finish) activeLevelChangeDialogCleanup = null;
+      document.removeEventListener('keydown', onKeydown, true);
+      dialog.remove();
+      if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
+        try { previousActiveElement.focus(); } catch {}
+      }
+      resolve(Boolean(confirmed));
+    }
+
+    function onKeydown(event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(false);
+        return;
+      }
+      if (event.key === 'Backspace') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }
+
+    activeLevelChangeDialogCleanup = finish;
+    dialog.addEventListener('click', event => {
+      if (event.target === dialog) {
+        finish(false);
+        return;
+      }
+      const button = event.target?.closest ? event.target.closest('button[data-action]') : null;
+      if (!button) return;
+      finish(button.dataset.action === 'confirm');
+    });
+    document.addEventListener('keydown', onKeydown, true);
+    document.body.appendChild(dialog);
+    const cancelBtn = dialog.querySelector('[data-action="cancel"]');
+    if (cancelBtn && typeof cancelBtn.focus === 'function') {
+      try { cancelBtn.focus(); } catch {}
+    }
+  });
+}
+
 async function loadParentLearningSettings() {
   const content = $('parentSettingsContent');
   try {
@@ -3481,10 +3581,11 @@ async function loadParentLearningSettings() {
       ? { status: { status: 'ready', totalQuestions: 30 } }
       : await api(`/api/admin/questionCache/status?userId=${encodeURIComponent(state.user)}`, { cache: 'no-store' });
     const settings = settingsData.settings || {};
+    if (settings.learningLevel) state.learningSettings = settings;
     const cacheStatus = cacheData.status || {};
     const currentLevel = settings.learningLevel || state.level || DEFAULT_LEVEL;
     const levelLocked = settings.canChangeLevel === false;
-    const levelNotice = levelLocked ? '难度每 30 天可调整一次，下次可调整时间：' + (settings.nextLevelChangeAt ? new Date(settings.nextLevelChangeAt).toLocaleString('zh-CN') : '请稍后查看') : '难度每 30 天可调整一次';
+    const levelNotice = levelLocked ? '难度每 7 天可调整一次，下次可调整时间：' + (settings.nextLevelChangeAt ? new Date(settings.nextLevelChangeAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '请稍后查看') : '难度每 7 天可调整一次';
     const levelCacheStatus = getLevelCacheStatus(cacheStatus, currentLevel);
     const readyCountForCurrentLevel = getLevelCacheReadyCount(cacheStatus, currentLevel);
     const totalCountForCurrentLevel = Number(levelCacheStatus.total || cacheStatus.totalQuestions || cacheStatus.total || 0);
@@ -3495,7 +3596,7 @@ async function loadParentLearningSettings() {
     content.innerHTML = `
       <label class="parent-field">
         <span>题干语言难度</span>
-        <select id="parentLearningLevel" ${levelLocked ? 'disabled' : ''}>
+        <select id="parentLearningLevel" data-current-level="${escapeHtml(currentLevel)}" ${levelLocked ? 'disabled' : ''}>
           ${['小学低年级','小学','中学','高中','CET4_6_TOEFL'].map(level => `<option value="${level}" ${level === currentLevel ? 'selected' : ''}>${formatLearningLevel(level)}</option>`).join('')}
         </select>
       </label>
@@ -3517,7 +3618,14 @@ async function loadParentLearningSettings() {
 }
 
 async function saveParentLearningSettings() {
-  const learningLevel = $('parentLearningLevel')?.value || state.level;
+  const targetUser = state.user;
+  const selectEl = $('parentLearningLevel');
+  const learningLevel = selectEl?.value || state.level;
+  const currentLevel = selectEl?.dataset?.currentLevel || state.learningSettings?.learningLevel || state.level || DEFAULT_LEVEL;
+  if (learningLevel && learningLevel !== currentLevel) {
+    const confirmed = await confirmParentLearningLevelChange({ nextLevel: learningLevel });
+    if (!confirmed || state.user !== targetUser) return;
+  }
   showLoading('\u6b63\u5728\u4fdd\u5b58\u8bbe\u7f6e...');
   try {
     let data = {
@@ -3538,19 +3646,32 @@ async function saveParentLearningSettings() {
     state.level = state.learningSettings?.learningLevel || learningLevel;
     saveUserDifficulty(state.user, state.level);
     updateLevelButtons();
+    const serverNextDate = formatNextLevelChangeMonthDay(data?.settings?.nextLevelChangeAt);
 
     if (!DEMO_MODE && data?.settings?.questionCacheStatus === 'building') {
       try {
         await requestQuestionCacheRebuild(state.user);
-        showToast('\u5b66\u4e60\u96be\u5ea6\u5df2\u4fdd\u5b58\uff0c\u65b0\u96be\u5ea6\u9898\u5e93\u6b63\u5728\u81ea\u52a8\u51c6\u5907\u4e2d\u2026', 'success');
+        showToast(
+          serverNextDate
+            ? `学习难度已保存，下次可调整：${serverNextDate}（新题准备中…）`
+            : '\u5b66\u4e60\u96be\u5ea6\u5df2\u4fdd\u5b58\uff0c\u65b0\u96be\u5ea6\u9898\u5e93\u6b63\u5728\u81ea\u52a8\u51c6\u5907\u4e2d\u2026',
+          'success'
+        );
       } catch (rebuildError) {
-        showToast('\u8bbe\u7f6e\u5df2\u4fdd\u5b58\uff0c\u4f46\u9898\u5e93\u81ea\u52a8\u91cd\u5efa\u5931\u8d25: ' + normalizeApiError(rebuildError).message, 'error');
+        const suffix = serverNextDate ? `（下次可调整：${serverNextDate}）` : '';
+        showToast('\u8bbe\u7f6e\u5df2\u4fdd\u5b58' + suffix + '\uff0c\u4f46\u9898\u5e93\u81ea\u52a8\u91cd\u5efa\u5931\u8d25: ' + normalizeApiError(rebuildError).message, 'error');
       }
     } else {
       showToast('\u5b66\u4e60\u8bbe\u7f6e\u5df2\u4fdd\u5b58', 'success');
     }
   } catch (error) {
-    showToast('\u4fdd\u5b58\u5931\u8d25: ' + normalizeApiError(error).message, 'error');
+    const isCooldownError = (error?.status === 409 && error?.payload?.error === 'cooldown') || error?.message === 'cooldown';
+    if (isCooldownError) {
+      const cooldownDate = formatNextLevelChangeMonthDay(error?.payload?.settings?.nextLevelChangeAt) || '请稍后查看';
+      showToast(`距离上次调整未满 7 天，下次可调整时间是 ${cooldownDate}`, 'error');
+    } else {
+      showToast('\u4fdd\u5b58\u5931\u8d25: ' + normalizeApiError(error).message, 'error');
+    }
   } finally {
     await Promise.allSettled([
       loadQuizCacheReadiness(state.user),
