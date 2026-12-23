@@ -332,3 +332,43 @@ test('successful entry and cancellation clear the independent preparation deadli
   assert.equal(h.timers.size,0);
  }
 });
+
+test('starting a challenge aborts in-flight home candidate lookup and blocks off-home availability fetches', async () => {
+  const h = pickerHarness();
+  h.c.AbortController = AbortController;
+  h.c.getLevelCacheReadyCount = () => 10;
+  h.c.state.currentPage = 'home';
+  let readinessCancelled = 0;
+  h.c.cancelQuizReadinessQuery = () => { readinessCancelled++; };
+  h.c.navigateTo = async page => { h.c.state.currentPage = page; };
+  h.c.clearActiveReview = () => {};
+  h.c.enterFormalQuiz = async () => true;
+
+  const calls = [];
+  let candidateSignal = null;
+  let rejectCandidate;
+  h.c.api = (url, options = {}) => {
+    calls.push(url);
+    if (url.startsWith('/api/quiz/candidates')) {
+      candidateSignal = options.signal;
+      return new Promise((_resolve, reject) => { rejectCandidate = reject; });
+    }
+    return Promise.resolve({ mode: 'real', questions: [] });
+  };
+
+  const homeLookup = h.c.renderHomeChallengeAvailability({ eligibleReadyMeanings: 10 }, '中学');
+  assert.equal(calls.length, 1);
+  assert.ok(candidateSignal, 'home candidate lookup must carry an abort signal');
+  assert.equal(candidateSignal.aborted, false);
+
+  await h.c.startRandomChallenge();
+  assert.equal(candidateSignal.aborted, true, 'entering random challenge must abort in-flight home candidate lookup');
+  assert.equal(readinessCancelled, 1, 'entering random challenge must cancel home readiness query');
+
+  rejectCandidate(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  await homeLookup;
+
+  const beforeOffHome = calls.length;
+  await h.c.renderHomeChallengeAvailability({ eligibleReadyMeanings: 10 }, '中学');
+  assert.equal(calls.length, beforeOffHome, 'off-home readiness callback must not issue /api/quiz/candidates');
+});

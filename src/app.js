@@ -991,6 +991,10 @@ function navigateTo(page, options = {}) {
 function performPageNavigation(page, options = {}) {
   if (typeof closeLevelChangeConfirmDialog === 'function') closeLevelChangeConfirmDialog();
   if (page !== 'challenge' && typeof cancelChallengePreparation === 'function') cancelChallengePreparation();
+  if (page !== 'home') {
+    if (typeof cancelQuizReadinessQuery === 'function') cancelQuizReadinessQuery();
+    if (typeof cancelHomeChallengeAvailability === 'function') cancelHomeChallengeAvailability();
+  }
   if (!state.user && page !== 'login') {
     showLoginPage({ replace: true });
     return;
@@ -1667,6 +1671,16 @@ function renderQuizCacheReadinessFromDiagnostics(diagnostics = {}) {
 let quizReadinessRefreshTimer = null;
 let quizReadinessRequestId = 0;
 
+function cancelQuizReadinessQuery() {
+  clearTimeout(quizReadinessRefreshTimer);
+  quizReadinessRefreshTimer = null;
+  quizReadinessRequestId++;
+  if (state.quizReadinessController) {
+    state.quizReadinessController.abort();
+    state.quizReadinessController = null;
+  }
+}
+
 function scheduleQuizReadinessRefresh(user) {
   clearTimeout(quizReadinessRefreshTimer);
   quizReadinessRefreshTimer = null;
@@ -1692,18 +1706,27 @@ async function loadQuizCacheReadiness(user = state.user) {
   }
 
   const previousStatus = state.questionCacheStatus;
+  if (state.quizReadinessController) {
+    state.quizReadinessController.abort();
+    state.quizReadinessController = null;
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  state.quizReadinessController = controller;
   const requestId = ++quizReadinessRequestId;
 
   renderQuizCacheReadiness({
     operation: 'querying',
   }, state.level);
   try {
-    const data = await api(`/api/admin/questionCache/status?userId=${encodeURIComponent(user)}`, { cache: 'no-store' });
-    if (state.user !== user || requestId !== quizReadinessRequestId) return null;
+    const data = await api(`/api/admin/questionCache/status?userId=${encodeURIComponent(user)}`, {
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (controller?.signal.aborted || state.user !== user || requestId !== quizReadinessRequestId) return null;
     state.questionCacheStatus = { ...(data.status || {}), lastSuccessAt: new Date().toISOString() };
     return renderQuizCacheReadiness(state.questionCacheStatus, state.level);
   } catch (error) {
-    if (state.user !== user || requestId !== quizReadinessRequestId) return null;
+    if (controller?.signal.aborted || state.user !== user || requestId !== quizReadinessRequestId) return null;
     const failedStatus = {
       ...(previousStatus || {}),
       operation: 'query-error',
@@ -1712,7 +1735,8 @@ async function loadQuizCacheReadiness(user = state.user) {
     state.questionCacheStatus = failedStatus;
     return renderQuizCacheReadiness(failedStatus, state.level);
   } finally {
-    if (state.user === user && requestId === quizReadinessRequestId) scheduleQuizReadinessRefresh(user);
+    if (state.quizReadinessController === controller) state.quizReadinessController = null;
+    if (!controller?.signal.aborted && state.user === user && requestId === quizReadinessRequestId) scheduleQuizReadinessRefresh(user);
   }
 }
 

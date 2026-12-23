@@ -107,6 +107,41 @@ test('a background resume timeout leaves the home statistics and challenge scree
   }
 });
 
+test('cancelling cache readiness on leaving home aborts in-flight status request without recording query-error', async () => {
+  let statusSignal = null;
+  let rejectStatus;
+  const rendered = [];
+  const c = context({
+    AbortController,
+    quizReadinessRefreshTimer: 99,
+    quizReadinessRequestId: 0,
+    clearTimeout() {},
+    api: (_path, options = {}) => {
+      statusSignal = options.signal;
+      return new Promise((_resolve, reject) => { rejectStatus = reject; });
+    },
+    renderQuizCacheReadiness: status => rendered.push(status?.operation || 'ready'),
+    scheduleQuizReadinessRefresh() {},
+  });
+  c.state.currentPage = 'home';
+  c.state.questionCacheStatus = { eligibleReadyMeanings: 10 };
+  vm.runInContext([fn('cancelQuizReadinessQuery'), fn('loadQuizCacheReadiness')].join('\n'), c);
+
+  const loading = c.loadQuizCacheReadiness('child');
+  assert.ok(statusSignal, 'readiness query must pass an abort signal');
+  assert.equal(statusSignal.aborted, false);
+
+  c.state.currentPage = 'challenge';
+  c.cancelQuizReadinessQuery();
+  assert.equal(statusSignal.aborted, true);
+
+  rejectStatus(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  await loading;
+  assert.deepEqual(rendered, ['querying']);
+  assert.equal(c.state.questionCacheStatus.eligibleReadyMeanings, 10);
+  assert.equal(c.state.questionCacheStatus.operation, undefined);
+});
+
 test('transient sync failure notifies once, retries on next answer, and clears on recovery', async () => {
   const messages = [];
   let attempt = 0;

@@ -1,5 +1,5 @@
 'use strict';
-const challengePicker = { user: null, mode: 'custom', candidates: [], retest: null, selected: new Set(), filter: 'all', loading: false, busy: false, token: 0, timer: null, deadlineTimer: null, pendingIds: null, missingWords: [] };
+const challengePicker = { user: null, mode: 'custom', candidates: [], retest: null, selected: new Set(), filter: 'all', loading: false, busy: false, token: 0, timer: null, deadlineTimer: null, pendingIds: null, missingWords: [], homeAvailabilityController: null };
 const CHALLENGE_WAIT_MS = 120000;
 const challengeStatusLabels = { pending: '已录入', consolidating: '巩固中' };
 
@@ -12,15 +12,26 @@ function filterChallengeWords(words, search = '', status = 'all') {
   return words.filter(w => (status === 'all' || challengeStage(w.status) === status)
     && (!query || w.word.toLocaleLowerCase().includes(query)));
 }
+function cancelHomeChallengeAvailability() {
+  if (challengePicker.homeAvailabilityController) {
+    challengePicker.homeAvailabilityController.abort();
+    challengePicker.homeAvailabilityController = null;
+  }
+}
 async function renderHomeChallengeAvailability(status, level) {
+  if (state.currentPage && state.currentPage !== 'home') return;
   const host = $('homeChallengeAvailability');
   if (!host) return;
   if (status?.operation === 'querying') { host.textContent = '正在确认本场开考条件…'; return; }
+  cancelHomeChallengeAvailability();
+  const controller = !DEMO_MODE && typeof AbortController === 'function' ? new AbortController() : null;
+  challengePicker.homeAvailabilityController = controller;
   const user = state.user;
   try {
     const data = DEMO_MODE ? {candidates:Array.from({length:10},()=>({eligible:true}))}
-      : await api(`/api/quiz/candidates?user=${encodeURIComponent(user)}`,{timeoutMs:20000,cache:'no-store'});
-    if (state.user !== user) return;
+      : await api(`/api/quiz/candidates?user=${encodeURIComponent(user)}`,{timeoutMs:20000,cache:'no-store',...(controller ? {signal:controller.signal} : {})});
+    if (challengePicker.homeAvailabilityController === controller) challengePicker.homeAvailabilityController = null;
+    if (controller?.signal.aborted || state.user !== user || (state.currentPage && state.currentPage !== 'home')) return;
     const ready = status?.queryError ? null : getLevelCacheReadyCount(status,level);
     const availability = challengeAvailability(data.candidates || [],{ready,queryError:!!status?.queryError,retest:data.retest});
     host.textContent = availability.message;
@@ -31,7 +42,11 @@ async function renderHomeChallengeAvailability(status, level) {
         ? availability.canStart ? '开始随机挑战我吧！' : availability.timeReady ? '查看随机挑战准备' : '查看开考条件'
         : '自选单词，练一练';
     });
-  } catch (_) { if (state.user === user) host.textContent = '开考状态暂时未能确认，进入后可刷新重试。'; }
+  } catch (_) {
+    if (challengePicker.homeAvailabilityController === controller) challengePicker.homeAvailabilityController = null;
+    if (controller?.signal.aborted) return;
+    if (state.user === user && (!state.currentPage || state.currentPage === 'home')) host.textContent = '开考状态暂时未能确认，进入后可刷新重试。';
+  }
 }
 function groupChallengeWords(words) {
   const groups = new Map();
@@ -102,6 +117,8 @@ async function requestChallengeApi(path, options, token, deadline = Infinity) {
 async function openCustomChallenge(mode = 'custom') {
   if (!state.user) { showToast('请先登录', 'info'); return; }
   if (mode === 'random' && state.currentPage === 'challenge' && challengePicker.busy) return;
+  cancelHomeChallengeAvailability();
+  if (typeof cancelQuizReadinessQuery === 'function') cancelQuizReadinessQuery();
   cancelChallengePreparation();
   const token = challengePicker.token;
   const user = state.user;
