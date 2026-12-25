@@ -1035,9 +1035,57 @@ function isEditableTarget(target) {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
 }
 
+function handleQuizEnterKeydown(event) {
+  if (event.key !== 'Enter') return false;
+  if (event.repeat || event.isComposing || event.keyCode === 229) return false;
+  if (event.ctrlKey || event.altKey || event.metaKey) return false;
+  if (state.currentPage !== 'quiz') return false;
+  const questions = state.quiz?.questions;
+  if (!Array.isArray(questions) || questions.length === 0 || state.quiz?.result) return false;
+  if (state.submitting || state.quiz?.submissionUnknown) return false;
+  if ($('questionPoolExhaustedDialog') || $('levelChangeConfirmDialog')) return false;
+  if ($('loadingOverlay')?.classList?.contains('active')) return false;
+  const hdSheet = $('hdSheet');
+  if (hdSheet && !hdSheet.inert) return false;
+
+  const target = event.target;
+  if (target?.id === 'meaningAnswerInput') {
+    if (event.shiftKey) return false;
+  } else if (event.shiftKey || isEditableTarget(target)) {
+    return false;
+  } else {
+    const interactive = typeof target?.closest === 'function'
+      ? target.closest('button, a, [role="button"]')
+      : (target?.tagName?.toLowerCase() === 'button' ? target : null);
+    if (interactive) {
+      const isNavForwardBtn = interactive.id === 'nextBtn' || interactive.id === 'submitBtn';
+      const isOptionBtn = Boolean(interactive.classList?.contains('option-btn'));
+      if (isOptionBtn) {
+        const optIdx = Number(interactive.dataset?.optionIndex);
+        const currentAns = state.answers?.[state.currentQuestion];
+        if (!Number.isInteger(optIdx) || currentAns !== optIdx) return false;
+      } else if (!isNavForwardBtn) {
+        return false;
+      }
+    }
+  }
+
+  event.preventDefault();
+  if (state.currentQuestion < questions.length - 1) {
+    nextQuestion();
+  } else {
+    submitQuiz();
+  }
+  return true;
+}
+
 function handleGlobalKeydown(event) {
   if (event.key === 'Escape') {
     closeVocabularyProgressDefinitions();
+  }
+  if (event.key === 'Enter' && typeof handleQuizEnterKeydown === 'function') {
+    handleQuizEnterKeydown(event);
+    return;
   }
   if (event.key === 'Backspace' && !isEditableTarget(event.target)) {
     event.preventDefault();
