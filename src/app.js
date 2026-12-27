@@ -970,8 +970,8 @@ function normalizeApiError(error) {
   if (error?.code === 'PARENT_SESSION_REQUIRED' || /Parent session required/i.test(error?.message || '')) {
     return Object.assign(new Error('请进入家长设置重新登录后再试；当前输入仍保留在页面中。'), { code: 'PARENT_SESSION_REQUIRED' });
   }
-  if (error?.name === 'AbortError') {
-    return new Error('请求超时，请稍后重试；如果后端刚部署，Render 可能正在冷启动。');
+  if (error?.name === 'AbortError' || error?.code === 'REQUEST_TIMEOUT') {
+    return new Error('请求超时，可能是当前网络波动或服务繁忙，请稍后重试。');
   }
   return error;
 }
