@@ -4,9 +4,11 @@
   if (root) root.WordBotQuizLogic = api;
 }(typeof globalThis !== 'undefined' ? globalThis : this, function createQuizLogic() {
   function normalizeArticleContext(context) {
-    return String(context || '')
-      .replace(/\ban\s+_____/gi, 'a(n) _____')
-      .replace(/\ba\s+_____/gi, 'a(n) _____');
+    return String(context || '').replace(/\b(?:a|an)\s+(?=_{3,})/gi, match => {
+      const article = match.charAt(0) === 'A' ? 'A(n)' : 'a(n)';
+      const trailingWhitespace = match.slice(match.search(/\s/));
+      return article + trailingWhitespace;
+    });
   }
 
   function adaptDemoContextByLevel(wordInfo, type, level) {

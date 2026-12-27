@@ -24,6 +24,7 @@ function render(data) {
     formatOptionDisplayText: value => value,
     buildMeaningReviewExplanation: () => '',
     buildTeachingAnalysisHtml: require('../src/quiz-logic.js').buildTeachingAnalysisHtml,
+    normalizeArticleContext: require('../src/quiz-logic.js').normalizeArticleContext,
     updateResultActions() {},
     launchConfetti() {},
     $: id => id === 'resultContent' ? result : null,

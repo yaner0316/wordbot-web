@@ -60,6 +60,7 @@ function questionHarness() {
     escapeHtml: value => String(value),
     formatOptionDisplayText: value => value,
     isMeaningReviewQuestion: () => false,
+    normalizeArticleContext: require('../src/quiz-logic.js').normalizeArticleContext,
     saveCurrentSessionProgress() {},
   };
   document.querySelectorAll = selector => questionArea.querySelectorAll(selector);

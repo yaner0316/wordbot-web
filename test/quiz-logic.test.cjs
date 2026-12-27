@@ -472,3 +472,14 @@ test('preserves audited country-name spelling in question and result option disp
  const question={type:1,context:'They travelled to _____.',options,teachingAnalysis:{surface:{policy:'english-surface-v1'}}};
  for(const option of options) assert.equal(formatOptionDisplayText(option,options,question),option.slice(3));
 });
+
+test('normalizes indefinite articles before fill-in blanks and preserves sentence-initial case', () => {
+    const { normalizeArticleContext } = require('../src/quiz-logic.js');
+    assert.equal(normalizeArticleContext('We visited an _____ temple.'), 'We visited a(n) _____ temple.');
+    assert.equal(normalizeArticleContext('She saw a _____ bird.'), 'She saw a(n) _____ bird.');
+    assert.equal(normalizeArticleContext('An _____ temple stood there.'), 'A(n) _____ temple stood there.');
+    assert.equal(normalizeArticleContext('A _____ student arrived.'), 'A(n) _____ student arrived.');
+    assert.equal(normalizeArticleContext('We visited an ___ temple.'), 'We visited a(n) ___ temple.');
+    assert.equal(normalizeArticleContext('We visited a(n) _____ temple.'), 'We visited a(n) _____ temple.');
+    assert.equal(normalizeArticleContext('A student saw the _____.'), 'A student saw the _____.');
+});

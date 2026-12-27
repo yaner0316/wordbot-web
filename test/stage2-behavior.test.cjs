@@ -137,7 +137,7 @@ test('demo quiz generation applies the selected question-language level', () => 
 
 test('demo fill-in questions neutralize a or an before the blank', () => {
     assert.match(quizLogic, /function normalizeArticleContext/);
-    assert.match(quizLogic, /replace\(\/\\ban\\s\+_____\/gi,\s*'a\(n\) _____'\)/);
+    assert.equal(require('../src/quiz-logic.js').normalizeArticleContext('She ate an _____ yesterday.'), 'She ate a(n) _____ yesterday.');
     assert.match(app, /context = normalizeArticleContext\(context\)/);
 });
 

@@ -3971,7 +3971,8 @@ function renderQuestion(idx) {
   const typeClasses = {1:'type1', 2:'type2', 3:'type3'};
   const typeIcons = {1:'\u25a1', 2:'EN', 3:'CN'};
 
-  let questionDisplay = escapeHtml(q.context || '');
+  const rawQuestionText = q.type === 1 ? normalizeArticleContext(q.context || '') : (q.context || '');
+  let questionDisplay = escapeHtml(rawQuestionText);
   // For type 1, show the blank
   if (q.type === 1) {
     questionDisplay = questionDisplay.replace(/_____/g, '<span class="blank">&nbsp;</span>');
@@ -4380,7 +4381,7 @@ function renderResults(data) {
         explanationHtml = buildMeaningReviewExplanation(q, r, escapeHtml);
       } else if (q?.type === 1 && (q?.context || q?.question)) {
         // Type 1: 显示上下文，空白处用 ___ 占位
-        contextDisplay = escapeHtml(q.context || q.question).replace(/_____/g, '<span class="inline-blank">&nbsp;</span>');
+        contextDisplay = escapeHtml(normalizeArticleContext(q.context || q.question)).replace(/_____/g, '<span class="inline-blank">&nbsp;</span>');
       } else if (q?.type === 2 && (q?.context || q?.question)) {
         contextDisplay = '📘 ' + escapeHtml(q.context || q.question);
       } else if (q?.type === 3 && (q?.context || q?.question)) {
@@ -4806,7 +4807,8 @@ function openHistoryDetail(item) {
     const senseChoice = Number(q.type) === 4 && q.options?.length === 4;
     const meaningRecall = Number(q.type) === 4 && !q.options?.length;
     const incompleteMessage = '这是一条早期考核记录，当时没有保存完整题目。答题结果仍然保留。';
-    const rawStem = escapeHtml((legacyIncomplete && !q.question) ? incompleteMessage : (q.question || q.word || ''));
+    const stemText = (legacyIncomplete && !q.question) ? incompleteMessage : (q.question || q.word || '');
+    const rawStem = escapeHtml(q.type === 1 ? normalizeArticleContext(stemText) : stemText);
     const stemHtml = q.type === 1
       ? rawStem.replace(/_____/g, '<span class="blank"></span>')
       : rawStem;

@@ -83,6 +83,7 @@ test('result translations stay bound to their own question when result order cha
       },
     },
     escapeHtml: value => String(value),
+    normalizeArticleContext: require('../src/quiz-logic.js').normalizeArticleContext,
     buildContextTranslationHtml: (question, escape) => {
       const value = String(question?.contextCN || '').trim();
       return value ? '<div class="opt-translation">' + escape(value) + '</div>' : '';
@@ -132,6 +133,7 @@ function renderResultTranslations(questions, results) {
       quiz: { questions },
     },
     escapeHtml: String,
+    normalizeArticleContext: require('../src/quiz-logic.js').normalizeArticleContext,
     buildContextTranslationHtml: question => question?.contextCN ? '<div class="opt-translation">' + question.contextCN + '</div>' : '',
     buildOptionMeaningsExplanation: () => '',
     buildTeachingAnalysisHtml: require('../src/quiz-logic.js').buildTeachingAnalysisHtml,
