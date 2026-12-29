@@ -406,13 +406,23 @@ async function persistGameState(user = state.user, value = gameStatePayload(user
 
 async function syncGameStateFromServer(user) {
   if (!user || DEMO_MODE) return null;
-  try {
-    await gameMutationQueues.get(user);
-    return await readGameStateFromServer(user);
-  } catch (error) {
-    if (state.user === user) showToast('小游戏时间未同步，请联网后重试', 'error');
-    return null;
+  const inFlight = syncGameStateFromServer._inFlight || (syncGameStateFromServer._inFlight = new Map());
+  if (!gameMutationQueues.get(user) && inFlight.has(user)) {
+    return inFlight.get(user);
   }
+  const task = (async () => {
+    try {
+      await gameMutationQueues.get(user);
+      return await readGameStateFromServer(user);
+    } catch (error) {
+      if (state.user === user) showToast('小游戏时间未同步，请联网后重试', 'error');
+      return null;
+    } finally {
+      if (inFlight.get(user) === task) inFlight.delete(user);
+    }
+  })();
+  if (!gameMutationQueues.get(user)) inFlight.set(user, task);
+  return task;
 }
 
 function mutateGameState(user, buildNext) {
@@ -1400,24 +1410,34 @@ function saveUserDifficulty(user, level) {
 
 async function syncLearningSettingsFromServer(user, { silent = true } = {}) {
   if (!user || DEMO_MODE) return state.learningSettings;
-  try {
-    const data = await api(`/api/admin/userSettings?userId=${encodeURIComponent(user)}`);
-    const settings = data.settings || null;
-    if (state.user !== user) return null;
-    if (settings?.learningLevel) {
-      state.learningSettings = settings;
-      state.level = settings.learningLevel;
-      saveUserDifficulty(user, settings.learningLevel);
-      updateLevelButtons();
-      if (state.questionCacheStatus) {
-        renderQuizCacheReadiness(state.questionCacheStatus, state.level);
-      }
-    }
-    return settings;
-  } catch (error) {
-    if (!silent) showToast('学习设置同步失败: ' + normalizeApiError(error).message, 'error');
-    return state.learningSettings;
+  const inFlight = syncLearningSettingsFromServer._inFlight || (syncLearningSettingsFromServer._inFlight = new Map());
+  if (inFlight.has(user)) {
+    return inFlight.get(user);
   }
+  const task = (async () => {
+    try {
+      const data = await api(`/api/admin/userSettings?userId=${encodeURIComponent(user)}`);
+      const settings = data.settings || null;
+      if (state.user !== user) return null;
+      if (settings?.learningLevel) {
+        state.learningSettings = settings;
+        state.level = settings.learningLevel;
+        saveUserDifficulty(user, settings.learningLevel);
+        updateLevelButtons();
+        if (state.questionCacheStatus) {
+          renderQuizCacheReadiness(state.questionCacheStatus, state.level);
+        }
+      }
+      return settings;
+    } catch (error) {
+      if (!silent) showToast('学习设置同步失败: ' + normalizeApiError(error).message, 'error');
+      return state.learningSettings;
+    } finally {
+      if (inFlight.get(user) === task) inFlight.delete(user);
+    }
+  })();
+  inFlight.set(user, task);
+  return task;
 }
 
 function getLevelCacheStatus(status, level = state.level) {
@@ -2204,24 +2224,26 @@ async function loadHome() {
   renderUsers(state.users);
   renderStudentTools();
   const user = state.user;
-  await Promise.all([syncLearningSettingsFromServer(user, { silent: false }), syncGameStateFromServer(user)]);
-  if (state.user !== user || state.currentPage !== 'home') return;
-  await Promise.all([
+  const tasks = [
+    syncLearningSettingsFromServer(user, { silent: false }),
+    syncGameStateFromServer(user),
     loadStats(state.user, { showOverlay: false }),
     loadQuizCacheReadiness(state.user),
-  ]);
-  if (state.user !== user || state.currentPage !== 'home') return;
+  ];
   if (DEMO_MODE) {
     showToast('当前为演示模式，数据不会写入服务器', 'info');
-    return;
+  } else {
+    tasks.push((async () => {
+      try {
+        await loadRemoteQuizSession(state.user, state.mode || 'real', { includePractice: true });
+      } catch (error) {
+        if (state.user === user && state.currentPage === 'home' && error.code !== 'REQUEST_TIMEOUT') {
+          showToast('未能查询上次练习，请点「继续上次练习」重试', 'info');
+        }
+      }
+    })());
   }
-  try {
-    await loadRemoteQuizSession(state.user, state.mode || 'real', { includePractice: true });
-  } catch (error) {
-    if (state.user === user && state.currentPage === 'home' && error.code !== 'REQUEST_TIMEOUT') {
-      showToast('未能查询上次练习，请点「继续上次练习」重试', 'info');
-    }
-  }
+  await Promise.all(tasks);
 }
 // 清理测试数据确认
 function showCleanupConfirm() {
@@ -4082,6 +4104,17 @@ async function submitWithTimeoutConfirmation(path, payload) {
       try {
         return await request();
       } catch (confirmationError) {
+        const describeFailure = err => {
+          if (err?.name === 'AbortError' || err?.code === 'REQUEST_TIMEOUT') return '请求超时';
+          if (Number(err?.status) >= 500) return `HTTP ${Number(err.status)}`;
+          if (Number(err?.status) >= 400) return `HTTP ${Number(err.status)}`;
+          if (err?.code === 'RESPONSE_UNREADABLE') return '响应异常';
+          if (err?.code === 'SERVICE_UNAVAILABLE') return '服务暂不可用';
+          return '网络中断';
+        };
+        confirmationError.initialFailure = describeFailure(error);
+        confirmationError.confirmationFailure = describeFailure(confirmationError);
+        confirmationError.originalCode = confirmationError.code || '';
         confirmationError.code = 'SUBMISSION_RESULT_UNKNOWN';
         throw confirmationError;
       }
@@ -4249,7 +4282,25 @@ async function submitQuiz() {
       if (state.quiz) state.quiz.submissionUnknown = true;
       if (state.session.kind === 'quiz') saveQuizDraft();
       else saveCurrentSessionProgress();
-      showToast('提交结果尚未确认，后端可能已经保存；原答卷已保留。重试会核对原提交答案，或可查看考核历史。', 'error');
+      const firstReason = e.initialFailure || '';
+      const retryReason = e.confirmationFailure || '';
+      const reasonText = firstReason && retryReason
+        ? (firstReason === retryReason ? firstReason : `${firstReason} / ${retryReason}`)
+        : (retryReason || firstReason);
+      if (typeof console !== 'undefined' && console.warn) {
+        console.warn('[submit] submission result unknown', {
+          kind: state.session?.kind || '',
+          testId: state.quiz?.testId || '',
+          reviewId: state.session?.reviewId || '',
+          initialFailure: firstReason,
+          confirmationFailure: retryReason,
+          status: e.status || null,
+          originalCode: e.originalCode || '',
+          message: e.message || '',
+        });
+      }
+      const suffix = reasonText ? `（原因：${reasonText}）` : '';
+      showToast(`提交结果尚未确认，后端可能已经保存；原答卷已保留。重试会核对原提交答案，或可查看考核历史。${suffix}`, 'error');
     } else {
       showToast('提交失败: ' + normalizeApiError(e).message, 'error');
     }
